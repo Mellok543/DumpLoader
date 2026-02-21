@@ -24,6 +24,15 @@ internal sealed class MainForm : Form
         ShowAlways = true
     };
 
+    private readonly TabControl _tabs = new()
+    {
+        Dock = DockStyle.Fill,
+        Padding = new Point(16, 8),
+        DrawMode = TabDrawMode.OwnerDrawFixed,
+        SizeMode = TabSizeMode.Fixed,
+        ItemSize = new Size(210, 34)
+    };
+
     // Dump tab
     private readonly ComboBox _comPortCombo = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly Button _refreshPortsButton = new() { Text = "Обновить" };
@@ -124,14 +133,14 @@ internal sealed class MainForm : Form
 
     private void BuildUi()
     {
-        var tabs = new TabControl { Dock = DockStyle.Fill, Padding = new Point(16, 8) };
+        
         var tabDump = new TabPage("Загрузка");
         var tabFw = new TabPage("Прошивка + dump");
         var tabSettings = new TabPage("Настройки");
-        tabs.TabPages.Add(tabDump);
-        tabs.TabPages.Add(tabFw);
-        tabs.TabPages.Add(tabSettings);
-        Controls.Add(tabs);
+        _tabs.TabPages.Add(tabDump);
+        _tabs.TabPages.Add(tabFw);
+        _tabs.TabPages.Add(tabSettings);
+        Controls.Add(_tabs);
 
         // ---------------- Dump tab ----------------
         var dumpRoot = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Padding = new Padding(14) };
@@ -423,6 +432,15 @@ internal sealed class MainForm : Form
         if (control is Label label)
             label.ForeColor = Color.FromArgb(215, 225, 240);
 
+        if (control is Panel or TableLayoutPanel)
+            control.BackColor = Color.FromArgb(21, 32, 50);
+
+        if (control is CheckBox checkBox)
+        {
+            checkBox.ForeColor = Color.FromArgb(215, 225, 240);
+            checkBox.BackColor = Color.FromArgb(21, 32, 50);
+        }
+
         if (control is TextBox textBox && textBox != _dumpLogTextBox && textBox != _fwLogTextBox)
         {
             textBox.BackColor = Color.FromArgb(16, 26, 41);
@@ -457,6 +475,7 @@ internal sealed class MainForm : Form
 
         FormClosing += (_, _) => _statusPulseTimer.Stop();
         Paint += (_, e) => DrawBackground(e.Graphics);
+        _tabs.DrawItem += DrawTabHeader;
 
         SetDumpStatusVisual("ожидание");
         SetFirmwareStatusVisual("ожидание");
@@ -469,6 +488,26 @@ internal sealed class MainForm : Form
             Color.FromArgb(24, 36, 58),
             LinearGradientMode.ForwardDiagonal);
         g.FillRectangle(brush, ClientRectangle);
+    }
+
+    private void DrawTabHeader(object? sender, DrawItemEventArgs e)
+    {
+        var tab = _tabs.TabPages[e.Index];
+        var selected = (e.State & DrawItemState.Selected) == DrawItemState.Selected;
+
+        var back = selected ? Color.FromArgb(42, 66, 102) : Color.FromArgb(25, 39, 62);
+        var border = selected ? Color.FromArgb(92, 145, 214) : Color.FromArgb(51, 73, 108);
+        using var backBrush = new SolidBrush(back);
+        using var borderPen = new Pen(border);
+        using var textBrush = new SolidBrush(Color.FromArgb(228, 236, 248));
+
+        var r = e.Bounds;
+        r.Inflate(-2, -2);
+        e.Graphics.FillRectangle(backBrush, r);
+        e.Graphics.DrawRectangle(borderPen, r);
+
+        var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+        e.Graphics.DrawString(tab.Text, Font, textBrush, r, sf);
     }
 
     private void SetDumpStatusVisual(string status)
