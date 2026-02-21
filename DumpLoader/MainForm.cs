@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.IO;
 using System.IO.Ports;
 using System.Linq;
@@ -97,6 +98,11 @@ internal sealed class MainForm : Form
     private CancellationTokenSource? _dumpCts;
     private CancellationTokenSource? _fwCts;
 
+    private readonly Timer _statusPulseTimer = new() { Interval = 120 };
+    private int _pulsePhase;
+    private string _dumpStatusKey = "idle";
+    private string _fwStatusKey = "idle";
+
     public MainForm()
     {
         Text = "Kapibara Betaflight Dump Loader";
@@ -109,6 +115,7 @@ internal sealed class MainForm : Form
         BuildUi();
         ApplyModernTheme();
         HookEvents();
+        SetupVisualEffects();
 
         _config = AppConfig.Load(ConfigPath);
         ApplyConfigToUi(_config);
@@ -387,29 +394,131 @@ internal sealed class MainForm : Form
 
     private void ApplyModernTheme()
     {
-        BackColor = Color.FromArgb(245, 247, 251);
+        BackColor = Color.FromArgb(14, 22, 38);
         foreach (Control control in Controls) ApplyThemeRecursive(control);
     }
 
     private void ApplyThemeRecursive(Control control)
     {
         if (control is TabPage tabPage)
-            tabPage.BackColor = Color.FromArgb(245, 247, 251);
+        {
+            tabPage.BackColor = Color.FromArgb(21, 32, 50);
+            tabPage.ForeColor = Color.FromArgb(225, 234, 248);
+        }
 
         if (control is GroupBox group)
         {
-            group.ForeColor = Color.FromArgb(35, 35, 35);
-            group.BackColor = Color.FromArgb(245, 247, 251);
+            group.ForeColor = Color.FromArgb(220, 229, 244);
+            group.BackColor = Color.FromArgb(21, 32, 50);
         }
 
         if (control is Button button && button != _fwStartLoopButton)
         {
             button.FlatStyle = FlatStyle.Flat;
-            button.FlatAppearance.BorderColor = Color.FromArgb(210, 214, 220);
-            button.BackColor = Color.White;
+            button.FlatAppearance.BorderColor = Color.FromArgb(62, 86, 118);
+            button.ForeColor = Color.FromArgb(230, 236, 247);
+            button.BackColor = Color.FromArgb(33, 50, 77);
+        }
+
+        if (control is Label label)
+            label.ForeColor = Color.FromArgb(215, 225, 240);
+
+        if (control is TextBox textBox && textBox != _dumpLogTextBox && textBox != _fwLogTextBox)
+        {
+            textBox.BackColor = Color.FromArgb(16, 26, 41);
+            textBox.ForeColor = Color.FromArgb(224, 232, 245);
+            textBox.BorderStyle = BorderStyle.FixedSingle;
+        }
+
+        if (control is ComboBox comboBox)
+        {
+            comboBox.BackColor = Color.FromArgb(16, 26, 41);
+            comboBox.ForeColor = Color.FromArgb(224, 232, 245);
+        }
+
+        if (control is NumericUpDown num)
+        {
+            num.BackColor = Color.FromArgb(16, 26, 41);
+            num.ForeColor = Color.FromArgb(224, 232, 245);
         }
 
         foreach (Control child in control.Controls) ApplyThemeRecursive(child);
+    }
+
+    private void SetupVisualEffects()
+    {
+        DoubleBuffered = true;
+        _statusPulseTimer.Tick += (_, _) =>
+        {
+            _pulsePhase = (_pulsePhase + 1) % 40;
+            ApplyStatusVisuals();
+        };
+        _statusPulseTimer.Start();
+
+        FormClosing += (_, _) => _statusPulseTimer.Stop();
+        Paint += (_, e) => DrawBackground(e.Graphics);
+
+        SetDumpStatusVisual("ожидание");
+        SetFirmwareStatusVisual("ожидание");
+    }
+
+    private void DrawBackground(Graphics g)
+    {
+        using var brush = new LinearGradientBrush(ClientRectangle,
+            Color.FromArgb(14, 22, 38),
+            Color.FromArgb(24, 36, 58),
+            LinearGradientMode.ForwardDiagonal);
+        g.FillRectangle(brush, ClientRectangle);
+    }
+
+    private void SetDumpStatusVisual(string status)
+    {
+        _dumpStatusLabel.Text = $"Статус: {status}";
+        _dumpStatusKey = MapStatusToKey(status);
+        ApplyStatusVisuals();
+    }
+
+    private void SetFirmwareStatusVisual(string status)
+    {
+        _fwStatusLabel.Text = $"Статус прошивки: {status}";
+        _fwStatusKey = MapStatusToKey(status);
+        ApplyStatusVisuals();
+    }
+
+    private void ApplyStatusVisuals()
+    {
+        _dumpStatusLabel.ForeColor = PulseColor(GetStatusBaseColor(_dumpStatusKey), _dumpStatusKey == "active");
+        _fwStatusLabel.ForeColor = PulseColor(GetStatusBaseColor(_fwStatusKey), _fwStatusKey == "active");
+        _fwStartLoopButton.BackColor = PulseColor(Color.FromArgb(0, 170, 110), _fwStatusKey == "active");
+    }
+
+    private Color PulseColor(Color baseColor, bool animated)
+    {
+        if (!animated) return baseColor;
+
+        var shift = 22 - Math.Abs(20 - _pulsePhase);
+        int Clamp(int v) => Math.Max(0, Math.Min(255, v));
+        return Color.FromArgb(
+            Clamp(baseColor.R + shift),
+            Clamp(baseColor.G + shift),
+            Clamp(baseColor.B + shift));
+    }
+
+    private static Color GetStatusBaseColor(string key) => key switch
+    {
+        "active" => Color.FromArgb(80, 200, 255),
+        "success" => Color.FromArgb(122, 255, 175),
+        "error" => Color.FromArgb(255, 134, 134),
+        _ => Color.FromArgb(175, 188, 204)
+    };
+
+    private static string MapStatusToKey(string raw)
+    {
+        var s = raw?.Trim().ToLowerInvariant() ?? string.Empty;
+        if (s.Contains("error") || s.Contains("ошиб")) return "error";
+        if (s.Contains("done") || s.Contains("готов") || s.Contains("останов")) return "success";
+        if (s.Contains("upload") || s.Contains("работ") || s.Contains("ожид") || s.Contains("прошив") || s.Contains("dump")) return "active";
+        return "idle";
     }
 
     private void HookEvents()
@@ -445,20 +554,20 @@ internal sealed class MainForm : Form
 
             _dumpStartButton.Enabled = false;
             _dumpStopButton.Enabled = true;
-            _dumpStatusLabel.Text = "Статус: работа";
+            SetDumpStatusVisual("работа");
             _dumpCts = new CancellationTokenSource();
 
             var service = new UploaderService(_config, dumpCommands);
             service.Log += AppendDumpLog;
             service.Progress += UpdateDumpProgress;
-            service.Status += s => BeginInvoke(() => _dumpStatusLabel.Text = $"Статус: {s}");
+            service.Status += s => BeginInvoke(() => SetDumpStatusVisual(s));
 
             _ = Task.Run(async () =>
             {
                 await service.RunAsync(_dumpCts.Token);
                 BeginInvoke(() =>
                 {
-                    _dumpStatusLabel.Text = "Статус: остановлено";
+                    SetDumpStatusVisual("остановлено");
                     _dumpStartButton.Enabled = true;
                     _dumpStopButton.Enabled = false;
                 });
@@ -491,7 +600,7 @@ internal sealed class MainForm : Form
                 getDumpCommands: () => dumpCommands,
                 log: AppendFwLog,
                 dumpProgress: UpdateFwDumpProgress,
-                firmwareStatus: s => BeginInvoke(() => _fwStatusLabel.Text = $"Статус прошивки: {s}"),
+                firmwareStatus: s => BeginInvoke(() => SetFirmwareStatusVisual(s)),
                 firmwarePercent: p => BeginInvoke(() => _fwProgressBar.Value = Math.Clamp(p, 0, 100))
             );
 
@@ -509,7 +618,7 @@ internal sealed class MainForm : Form
                     {
                         _fwStartLoopButton.Enabled = true;
                         _fwStopLoopButton.Enabled = false;
-                        _fwStatusLabel.Text = "Статус прошивки: остановлено";
+                        SetFirmwareStatusVisual("остановлено");
                         _fwProgressBar.Value = 0;
                     });
                 }
@@ -543,6 +652,7 @@ internal sealed class MainForm : Form
             .Select(line => line.Trim())
             .Where(line => !string.IsNullOrWhiteSpace(line) && !line.StartsWith('#'))
             .Where(line => !string.Equals(line, "exit", StringComparison.OrdinalIgnoreCase))
+            .Where(line => !string.Equals(line, "save", StringComparison.OrdinalIgnoreCase))
             .ToList();
 
         if (list.Count == 0)
