@@ -25,7 +25,7 @@ internal sealed class UploaderService
     {
         _config = config;
         _commands = commands;
-        _idsPath = ResolvePath(_config.FlashedIdsFile);
+        _idsPath = ResolveAndValidateIdsPath(_config.FlashedIdsFile);
         _flashedIds = LoadFlashedMcuIds(_idsPath);
     }
 
@@ -45,9 +45,7 @@ internal sealed class UploaderService
                 using var port = CreatePort(_config);
                 LogMessage($"FC detected on {_config.ComPort}. Upload cycle #{cycle} started.");
 
-                port.Open();
-                port.DiscardInBuffer();
-                port.DiscardOutBuffer();
+                await OpenPortWithRetryAsync(port, token);
 
                 await Task.Delay(_config.HandShakeDelayMs, token);
 
@@ -75,8 +73,7 @@ internal sealed class UploaderService
 
                     if (!string.IsNullOrWhiteSpace(mcuId) && _flashedIds.Add(mcuId))
                     {
-                        await AppendMcuIdAsync(_idsPath, mcuId, token);
-                        LogMessage($"MCU ID '{mcuId}' added to file before upload.");
+                        await TryAppendMcuIdAsync(mcuId, token);
                     }
                 }
 
@@ -118,9 +115,7 @@ internal sealed class UploaderService
             using var port = CreatePort(_config);
             LogMessage($"FC detected on {_config.ComPort}. One-shot upload started.");
 
-            port.Open();
-            port.DiscardInBuffer();
-            port.DiscardOutBuffer();
+            await OpenPortWithRetryAsync(port, token);
             await Task.Delay(_config.HandShakeDelayMs, token);
 
             if (!await EnterCliAsync(port, token))
@@ -147,8 +142,7 @@ internal sealed class UploaderService
 
                 if (!string.IsNullOrWhiteSpace(mcuId) && _flashedIds.Add(mcuId))
                 {
-                    await AppendMcuIdAsync(_idsPath, mcuId, token);
-                    LogMessage($"MCU ID '{mcuId}' added to file before upload.");
+                    await TryAppendMcuIdAsync(mcuId, token);
                 }
             }
 
@@ -268,9 +262,7 @@ internal sealed class UploaderService
             try
             {
                 using var probePort = CreatePort(_config);
-                probePort.Open();
-                probePort.DiscardInBuffer();
-                probePort.DiscardOutBuffer();
+                await OpenPortWithRetryAsync(probePort, token);
                 await Task.Delay(_config.HandShakeDelayMs, token);
 
                 if (await EnterCliAsync(probePort, token))
@@ -288,6 +280,34 @@ internal sealed class UploaderService
 
             await Task.Delay(_config.ReconnectDelayMs, token);
         }
+    }
+
+    private async Task OpenPortWithRetryAsync(SerialPort port, CancellationToken token)
+    {
+        Exception? lastError = null;
+        var timeoutMs = Math.Max(2000, _config.ResponseTimeoutMs);
+        var started = DateTime.UtcNow;
+
+        while ((DateTime.UtcNow - started).TotalMilliseconds < timeoutMs)
+        {
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                if (!port.IsOpen)
+                    port.Open();
+
+                port.DiscardInBuffer();
+                port.DiscardOutBuffer();
+                return;
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            {
+                lastError = ex;
+                await Task.Delay(_config.ReconnectDelayMs, token);
+            }
+        }
+
+        throw new IOException($"Failed to open serial port {_config.ComPort} after {timeoutMs} ms.", lastError);
     }
 
     private static async Task WaitForPortPresentAsync(string portName, int pollMs, CancellationToken token)
@@ -415,6 +435,44 @@ internal sealed class UploaderService
             Directory.CreateDirectory(dir);
 
         await File.AppendAllLinesAsync(path, new[] { mcuId }, token);
+    }
+
+    private async Task TryAppendMcuIdAsync(string mcuId, CancellationToken token)
+    {
+        try
+        {
+            await AppendMcuIdAsync(_idsPath, mcuId, token);
+            LogMessage($"MCU ID '{mcuId}' added to file before upload.");
+        }
+        catch (Exception ex)
+        {
+            LogMessage($"[WARN] Failed to append MCU ID into '{_idsPath}': {ex.Message}. Upload will continue.");
+        }
+    }
+
+    private static string ResolveAndValidateIdsPath(string path)
+    {
+        var normalized = (path ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(normalized) || IsComDeviceLikePath(normalized))
+            return ResolvePath("flashed_mcu_ids.txt");
+
+        return ResolvePath(normalized);
+    }
+
+    private static bool IsComDeviceLikePath(string value)
+    {
+        var candidate = value.Trim().Trim('"', '\'').Trim();
+        candidate = candidate.TrimEnd('.', ':');
+
+        const string windowsDevicePrefix = @"\\.\";
+        if (candidate.StartsWith(windowsDevicePrefix, StringComparison.OrdinalIgnoreCase))
+            candidate = candidate.Substring(windowsDevicePrefix.Length);
+
+        if (!candidate.StartsWith("COM", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        var suffix = candidate.Substring(3);
+        return suffix.Length > 0 && suffix.All(char.IsDigit);
     }
 
     private static string ResolvePath(string path) =>
